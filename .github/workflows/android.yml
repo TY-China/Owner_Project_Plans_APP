@@ -17,6 +17,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # 默认的 fetch-depth: 1 会执行 `git fetch origin +<sha>:refs/...`，
+          # 直接按 SHA 取对象；在部分 git 版本 / 仓库对象格式组合下会报
+          # “couldn't find remote ref <sha>”。拉全量 refs 后再本地 checkout SHA 更稳。
+          fetch-depth: 0
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
