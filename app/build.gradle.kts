@@ -96,6 +96,20 @@ kotlin {
     }
 }
 
+/**
+ * supabase realtime-kt 会间接引入 auth-kt -> androidx.browser -> activity，
+ * 而 androidx.lifecycle 是 atomic group：只要有任一模块被抬到 2.11.0，
+ * 全家都会被对齐到 2.11.0，进而要求 compileSdk 37 + AGP 9.1（本工程用 36 / 8.13）。
+ * 这里把 lifecycle 统一钉在 2.9.x，保持与 compileSdk 36 兼容。
+ */
+configurations.configureEach {
+    resolutionStrategy.eachDependency {
+        if (requested.group == "androidx.lifecycle") {
+            useVersion(libs.versions.lifecycle.get())
+        }
+    }
+}
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)

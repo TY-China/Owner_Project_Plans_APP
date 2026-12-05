@@ -13,7 +13,6 @@ import cn.tychina.ownerplans.data.remote.SupabaseModule
 import cn.tychina.ownerplans.data.remote.VersionDto
 import cn.tychina.ownerplans.data.remote.toDomain
 import cn.tychina.ownerplans.data.remote.toDomainOrNull
-import cn.tychina.ownerplans.data.remote.toEntity
 import cn.tychina.ownerplans.util.parseInstantOrNull
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.postgrest.from
@@ -115,9 +114,10 @@ class ProjectRepository(
     private fun subscribeProjects(client: SupabaseClient) = scope.launch {
         retryWithBackoff("projects") {
             // NOTE: selectAsFlow 属于 realtime-kt（包名 io.github.jan.supabase.realtime），
-            // 不在 postgrest 包里；且 3.x 必须显式传主键 KProperty1，2.x 的无参写法已移除。
+            // 不在 postgrest 包里；3.9.0 的 KProperty1 重载是 <Data, Value> 两个类型参数，
+            // 显式写 <ProjectDto> 会报「2 type arguments expected」，交给类型推断最稳。
             client.from(SupabaseModule.TABLE_PROJECTS)
-                .selectAsFlow<ProjectDto>(ProjectDto::id)
+                .selectAsFlow(ProjectDto::id)
                 .collect { rows -> replaceProjects(rows) }
         }
     }
@@ -125,7 +125,7 @@ class ProjectRepository(
     private fun subscribeVersions(client: SupabaseClient) = scope.launch {
         retryWithBackoff("versions") {
             client.from(SupabaseModule.TABLE_VERSIONS)
-                .selectAsFlow<VersionDto>(VersionDto::id)
+                .selectAsFlow(VersionDto::id)
                 .collect { rows -> replaceVersions(rows) }
         }
     }
@@ -133,7 +133,7 @@ class ProjectRepository(
     private fun subscribeChangeItems(client: SupabaseClient) = scope.launch {
         retryWithBackoff("change_items") {
             client.from(SupabaseModule.TABLE_CHANGE_ITEMS)
-                .selectAsFlow<ChangeItemDto>(ChangeItemDto::id)
+                .selectAsFlow(ChangeItemDto::id)
                 .collect { rows -> replaceChangeItems(rows) }
         }
     }
