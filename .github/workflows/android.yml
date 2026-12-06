@@ -32,7 +32,7 @@ jobs:
           java-version: '21'
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       # 万一仓库里的 wrapper jar 被清掉，这里自动补一个，避免 CI 直接红
       - name: Ensure Gradle wrapper
