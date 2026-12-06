@@ -1,4 +1,4 @@
-# Supabase / Ktor / Room 相关的保留规则（release 目前未开启混淆，仅作占位）
+# OkHttp / kotlinx.serialization / Room 的保留规则（release 目前未开启混淆，仅作占位）
 -keepattributes Signature
 -keepattributes *Annotation*
 
@@ -14,7 +14,9 @@
     *** Companion;
 }
 
-# Ktor / OkHttp
--dontwarn org.slf4j.**
--dontwarn io.ktor.**
--keep class io.ktor.** { *; }
+# OkHttp（含 okhttp-sse）
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn org.conscrypt.**
+-keep class okhttp3.** { *; }
+-keep class okio.** { *; }

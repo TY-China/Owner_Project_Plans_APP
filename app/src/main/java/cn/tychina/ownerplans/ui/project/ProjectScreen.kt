@@ -94,7 +94,7 @@ fun ProjectScreen(
 
         item(key = "footer") {
             Text(
-                text = "数据源 Supabase · 本地缓存 Room",
+                text = "数据源：Go 后端 · 本地缓存 Room",
                 style = MiuixTheme.textStyles.footnote2,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 textAlign = TextAlign.Center,
@@ -276,7 +276,7 @@ private fun EmptyProjects(modifier: Modifier = Modifier) {
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "请检查 Supabase 配置与网络，或等待首次同步完成",
+            text = "请检查后端地址与网络，或等待首次同步完成",
             style = MiuixTheme.textStyles.footnote1,
             color = scheme.onSurfaceVariantSummary,
             textAlign = TextAlign.Center,

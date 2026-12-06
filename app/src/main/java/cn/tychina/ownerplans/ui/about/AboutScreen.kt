@@ -81,7 +81,7 @@ fun AboutScreen(
         Spacer(Modifier.height(12.dp))
 
         Text(
-            text = "对外展示的项目看板：项目状态、版本与更新日志，\n全部来自 Supabase 实时同步。",
+            text = "对外展示的项目看板：项目状态、版本与更新日志，\n由后端统一同步后实时推送。",
             style = MiuixTheme.textStyles.body2,
             color = scheme.onSurfaceVariantSummary,
             textAlign = TextAlign.Center,
@@ -141,7 +141,7 @@ fun AboutScreen(
                 color = scheme.onSurfaceVariantSummary,
             )
             Text(
-                text = "Jetpack Compose · Miuix · Supabase Realtime",
+                text = "Jetpack Compose · Miuix · OkHttp SSE",
                 style = MiuixTheme.textStyles.footnote2,
                 color = scheme.onSurfaceVariantSummary,
             )

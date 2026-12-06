@@ -42,11 +42,11 @@ jobs:
           fi
           chmod +x gradlew
 
-      # SUPABASE_* 通过 Secrets 注入 -> app/build.gradle.kts 读环境变量 -> 写入 BuildConfig
+      # 客户端只认 Go 后端地址：Secret API_BASE_URL -> 环境变量 -> BuildConfig.API_BASE_URL
+      # 未配置时回落到模拟器默认值 http://10.0.2.2:8080（仍可编译，只是装了连不上）
       - name: Assemble debug
         env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          API_BASE_URL: ${{ secrets.API_BASE_URL }}
         run: ./gradlew assembleDebug --stacktrace
 
       - name: Upload APK

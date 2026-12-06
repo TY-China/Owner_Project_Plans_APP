@@ -7,51 +7,54 @@ import cn.tychina.ownerplans.data.local.ProjectEntity
 import cn.tychina.ownerplans.data.local.VersionEntity
 import cn.tychina.ownerplans.data.model.ProjectWithVersions
 import cn.tychina.ownerplans.data.model.VersionWithChanges
-import cn.tychina.ownerplans.data.remote.ChangeItemDto
-import cn.tychina.ownerplans.data.remote.ProjectDto
-import cn.tychina.ownerplans.data.remote.SupabaseModule
-import cn.tychina.ownerplans.data.remote.VersionDto
+import cn.tychina.ownerplans.data.remote.ApiClient
+import cn.tychina.ownerplans.data.remote.ProjectSnapshot
+import cn.tychina.ownerplans.data.remote.SseClient
 import cn.tychina.ownerplans.data.remote.toDomain
 import cn.tychina.ownerplans.data.remote.toDomainOrNull
+import cn.tychina.ownerplans.data.remote.toSnapshot
 import cn.tychina.ownerplans.util.parseInstantOrNull
-import io.github.jan.supabase.SupabaseClient
-import io.github.jan.supabase.postgrest.from
-import io.github.jan.supabase.realtime.selectAsFlow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import java.time.Instant
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 数据层唯一入口。
  *
  * 数据流：
- *   Room（三张表） --combine--> StateFlow<List<ProjectWithVersions>>  -->  UI
- *   Supabase Realtime --写回--> Room                                --^
+ *   Room（三张表） --combine--> StateFlow<List<ProjectWithVersions>> --> UI
+ *   GET /api/projects --写回--> Room                              --^
+ *   SSE /api/events  --触发--> refresh()                           --^
  *
- * 也就是说 UI 永远只消费本地库，远端只是「写入本地库的一只手」。
- * 好处：离线可用、冷启动立即有内容、Realtime 断线时也不会白屏。
+ * UI 永远只消费本地库：冷启动先渲染缓存，网络失败也不白屏；
+ * 远端只是「写入本地库的一只手」，由后端 BFF 帮你把三张表拼好。
  */
 class ProjectRepository(
     private val dao: ProjectDao,
-    private val client: SupabaseClient?,
+    private val api: ApiClient,
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + io)
-    private val realtimeStarted = AtomicBoolean(false)
+
+    /** 合并并发刷新：SSE 短时间连发多条事件时只跑一次网络请求 */
+    private val refreshMutex = Mutex()
+
+    private val sse = SseClient(
+        api = api,
+        scope = scope,
+        onUpdate = { refresh() },
+    )
 
     /** UI 的唯一订阅点 */
     val projects: StateFlow<List<ProjectWithVersions>> = combine(
@@ -64,143 +67,92 @@ class ProjectRepository(
         .flowOn(io)
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    /** Application 启动时调用一次：先兜底拉一次快照，再挂上 Realtime */
+    /** Application 启动时调用一次：先拉一次快照，再挂上 SSE 订阅 */
     fun start() {
         refresh()
-        startRealtime()
+        sse.start()
+    }
+
+    /** 进程退出前调用（Application 一般用不到，留给测试 / 显式停止） */
+    fun stop() {
+        sse.stop()
     }
 
     /**
-     * 冷启动兜底 / 手动刷新。
-     * Realtime 是主要同步手段，这里只解决「首次安装、进程被杀后重连」这两个场景。
+     * 拉一次 `GET /api/projects` 覆盖本地缓存。
+     * 触发时机：冷启动、SSE 收到 update、手动重试。
      */
     fun refresh() {
-        val client = client ?: run {
-            Log.i(TAG, "Supabase 未配置，仅使用本地缓存")
+        scope.launch { refreshFromBackend() }
+    }
+
+    private suspend fun refreshFromBackend() {
+        if (!refreshMutex.tryLock()) {
+            Log.d(TAG, "已有刷新任务在跑，跳过本次")
             return
         }
-        scope.launch {
-            runCatching { pullSnapshot(client) }
-                .onFailure { Log.w(TAG, "首次快照拉取失败，继续用缓存", it) }
+        try {
+            writeSnapshot(api.fetchProjects().toSnapshot())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "拉取 /api/projects 失败，继续用本地缓存", e)
+        } finally {
+            refreshMutex.unlock()
         }
     }
 
     // ------------------------------------------------------------------
-    // 远端 -> 本地
+    // 远端快照 -> 本地
     // ------------------------------------------------------------------
-
-    private suspend fun pullSnapshot(client: SupabaseClient) {
-        val projects = client.from(SupabaseModule.TABLE_PROJECTS).select().decodeList<ProjectDto>()
-        replaceProjects(projects)
-
-        val versions = client.from(SupabaseModule.TABLE_VERSIONS).select().decodeList<VersionDto>()
-        replaceVersions(versions)
-
-        val changeItems = client.from(SupabaseModule.TABLE_CHANGE_ITEMS).select().decodeList<ChangeItemDto>()
-        replaceChangeItems(changeItems)
-
-        Log.d(TAG, "快照同步完成：${projects.size} 项目 / ${versions.size} 版本 / ${changeItems.size} 变更")
-    }
-
-    private fun startRealtime() {
-        val client = client ?: return
-        if (!realtimeStarted.compareAndSet(false, true)) return
-
-        subscribeProjects(client)
-        subscribeVersions(client)
-        subscribeChangeItems(client)
-    }
-
-    private fun subscribeProjects(client: SupabaseClient) = scope.launch {
-        retryWithBackoff("projects") {
-            // NOTE: selectAsFlow 属于 realtime-kt（包名 io.github.jan.supabase.realtime），
-            // 不在 postgrest 包里；3.9.0 的 KProperty1 重载是 <Data, Value> 两个类型参数，
-            // 显式写 <ProjectDto> 会报「2 type arguments expected」，交给类型推断最稳。
-            client.from(SupabaseModule.TABLE_PROJECTS)
-                .selectAsFlow(ProjectDto::id)
-                .collect { rows -> replaceProjects(rows) }
-        }
-    }
-
-    private fun subscribeVersions(client: SupabaseClient) = scope.launch {
-        retryWithBackoff("versions") {
-            client.from(SupabaseModule.TABLE_VERSIONS)
-                .selectAsFlow(VersionDto::id)
-                .collect { rows -> replaceVersions(rows) }
-        }
-    }
-
-    private fun subscribeChangeItems(client: SupabaseClient) = scope.launch {
-        retryWithBackoff("change_items") {
-            client.from(SupabaseModule.TABLE_CHANGE_ITEMS)
-                .selectAsFlow(ChangeItemDto::id)
-                .collect { rows -> replaceChangeItems(rows) }
-        }
-    }
-
-    /** Realtime 断线（切后台、弱网、服务端重启）时无限重连，指数退避封顶 60s */
-    private suspend fun retryWithBackoff(channel: String, block: suspend () -> Unit) {
-        var attempt = 0
-        while (currentCoroutineContext().isActive) {
-            try {
-                block()
-                return
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                attempt++
-                val waitMs = (RETRY_BASE_MS * attempt).coerceAtMost(RETRY_MAX_MS)
-                Log.w(TAG, "realtime[$channel] 中断，${waitMs}ms 后重连", e)
-                delay(waitMs)
-            }
-        }
-    }
-
-    private suspend fun replaceProjects(rows: List<ProjectDto>) {
-        val entities = rows.map { it.toEntity() }
-        safeWrite("projects") {
-            if (entities.isEmpty()) {
-                dao.deleteAllProjects()
-            } else {
-                dao.upsertProjects(entities)
-                dao.deleteProjectsNotIn(entities.map { it.id })
-            }
-        }
-    }
-
-    private suspend fun replaceVersions(rows: List<VersionDto>) {
-        val entities = rows.map { it.toEntity() }
-        safeWrite("versions") {
-            if (entities.isEmpty()) {
-                dao.deleteAllVersions()
-            } else {
-                dao.upsertVersions(entities)
-                dao.deleteVersionsNotIn(entities.map { it.id })
-            }
-        }
-    }
-
-    private suspend fun replaceChangeItems(rows: List<ChangeItemDto>) {
-        val entities = rows.map { it.toEntity() }
-        safeWrite("change_items") {
-            if (entities.isEmpty()) {
-                dao.deleteAllChangeItems()
-            } else {
-                dao.upsertChangeItems(entities)
-                dao.deleteChangeItemsNotIn(entities.map { it.id })
-            }
-        }
-    }
 
     /**
-     * versions 可能比 projects 先到，外键约束会直接抛异常。
-     * 这类「时序问题」不应该让整条 Realtime 连接重建，所以吞掉并等下一次发射。
+     * 三张表分开写，顺序必须是 projects -> versions -> change_items：
+     * Room 里 versions.project_id / change_items.version_id 都有外键，
+     * 先写子表会直接抛 SQLiteConstraintException。
      */
+    private suspend fun writeSnapshot(snapshot: ProjectSnapshot) {
+        safeWrite("projects") {
+            if (snapshot.projects.isEmpty()) {
+                dao.deleteAllProjects()
+            } else {
+                dao.upsertProjects(snapshot.projects)
+                dao.deleteProjectsNotIn(snapshot.projects.map { it.id })
+            }
+        }
+
+        safeWrite("versions") {
+            if (snapshot.versions.isEmpty()) {
+                dao.deleteAllVersions()
+            } else {
+                dao.upsertVersions(snapshot.versions)
+                dao.deleteVersionsNotIn(snapshot.versions.map { it.id })
+            }
+        }
+
+        safeWrite("change_items") {
+            if (snapshot.changeItems.isEmpty()) {
+                dao.deleteAllChangeItems()
+            } else {
+                dao.upsertChangeItems(snapshot.changeItems)
+                dao.deleteChangeItemsNotIn(snapshot.changeItems.map { it.id })
+            }
+        }
+
+        Log.d(
+            TAG,
+            "快照写入完成：${snapshot.projects.size} 项目 / ${snapshot.versions.size} 版本 / ${snapshot.changeItems.size} 变更",
+        )
+    }
+
+    /** 单表写入失败不应该把整次刷新带崩，记一条日志等下一轮 */
     private suspend fun safeWrite(table: String, block: suspend () -> Unit) {
         try {
             block()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.w(TAG, "写入 $table 失败（多为外键时序问题），忽略本次", e)
+            Log.w(TAG, "写入 $table 失败，忽略本次", e)
         }
     }
 
@@ -238,7 +190,5 @@ class ProjectRepository(
 
     private companion object {
         const val TAG = "ProjectRepository"
-        const val RETRY_BASE_MS = 2_000L
-        const val RETRY_MAX_MS = 60_000L
     }
 }
