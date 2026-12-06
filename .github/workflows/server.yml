@@ -1,0 +1,79 @@
+name: Server CI
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'server/**'
+      - 'web/**'
+      - 'build.sh'
+      - '.github/workflows/server.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: server-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build linux/amd64 binary
+    runs-on: ubuntu-latest
+
+    steps:
+      # 与 android.yml 保持一致：不用 actions/checkout 的按 SHA 拉取
+      # （本仓库在该模式下会报 "couldn't find remote ref <sha>"），改为按分支 clone。
+      - name: Checkout
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth 1 --branch "${GITHUB_REF_NAME}" \
+            "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Set up Go 1.25
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          cache: true
+          cache-dependency-path: server/go.sum
+
+      - name: Build WebUI
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Embed WebUI into server/webdist
+        run: |
+          rm -rf server/webdist
+          mkdir -p server/webdist
+          cp -R web/dist/. server/webdist/
+
+      - name: Build Go binary
+        working-directory: server
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          go vet ./...
+          go build -trimpath -ldflags="-s -w" -o ownerplans-server .
+
+      - name: Smoke test (--help 级别)
+        run: |
+          file server/ownerplans-server
+          ls -lh server/ownerplans-server
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ownerplans-server-linux-amd64
+          path: server/ownerplans-server
+          if-no-files-found: error
+          retention-days: 30

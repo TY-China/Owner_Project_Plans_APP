@@ -11,3 +11,19 @@ captures/
 *.aab
 *.hprof
 kotlin-js-store/
+
+# —— 环境变量：只提交 .env.example，真实 .env 永不入库 ——
+.env
+.env.*
+!.env.example
+
+# —— Go 后端 ——
+server/ownerplans-server
+server/data/
+server/webdist/*
+!server/webdist/.gitkeep
+
+# —— WebUI ——
+web/node_modules/
+web/dist/
+npm-debug.log*
